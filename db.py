@@ -432,8 +432,15 @@ def update_settings(settings_dict):
         set_setting(k, v)
 
 
-def get_upcoming_events(days_ahead=30, include_birthdays=True, include_namedays=True, include_anniversaries=True):
-    today = date.today()
+def get_upcoming_events(days_ahead=30, include_birthdays=True, include_namedays=True, include_anniversaries=True, reference_date=None):
+    if reference_date is not None:
+        today = reference_date
+    else:
+        try:
+            from zoneinfo import ZoneInfo
+            today = datetime.now(ZoneInfo("Europe/Prague")).date()
+        except Exception:
+            today = date.today()
     cutoff = today + timedelta(days=days_ahead)
     results = []
     people = get_approved_people()

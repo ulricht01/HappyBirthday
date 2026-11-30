@@ -1,10 +1,16 @@
 # Pterodactyl-friendly Python 3.12 yolk image
 FROM ghcr.io/parkervcp/yolks:python_3.12
 
-# Install psycopg2 build dependencies (libpq-dev needed for psycopg2-binary)
+# Set Czech timezone as default
+ENV TZ=Europe/Prague
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install psycopg2 build dependencies and tzdata
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     gcc \
+    tzdata \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

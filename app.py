@@ -7,6 +7,32 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, date
 
+try:
+    from zoneinfo import ZoneInfo
+    PRAGUE_TZ = ZoneInfo("Europe/Prague")
+except Exception:
+    PRAGUE_TZ = None
+
+
+def get_now_prague() -> datetime:
+    """Returns current datetime in Europe/Prague timezone."""
+    if PRAGUE_TZ:
+        return datetime.now(PRAGUE_TZ)
+    return datetime.now()
+
+
+def get_today_prague() -> date:
+    """Returns current date in Europe/Prague timezone."""
+    return get_now_prague().date()
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(asctime)s] [%(levelname)s] [HappyBirthday] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("HappyBirthday")
+
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 
 from db import (
@@ -78,7 +104,10 @@ def enforce_profile_completion():
     """
     If a user logged in via Entra ID but lacks birth date or work start date,
     force them to complete the form before they can navigate anywhere else.
+    Also ensures the background notification scheduler is running.
     """
+    start_scheduler()
+
     if session.get("requires_completion"):
         allowed = {"add_person", "api_name_day", "user_logout", "static"}
         if request.endpoint and request.endpoint not in allowed:
@@ -520,17 +549,58 @@ def admin_enter_code():
     return render_template("admin_enter_code.html")
 
 
+def get_next_scheduled_run(settings: dict) -> str:
+    if settings.get("auto_send_enabled") != "1":
+        return "Automatické odesílání je pozastaveno"
+    frequency = settings.get("send_frequency", "daily").strip().lower()
+    send_time = settings.get("send_time", "08:00").strip()
+    try:
+        sh, sm = [int(x) for x in send_time.split(":")[:2]]
+    except Exception:
+        sh, sm = 8, 0
+
+    now = get_now_prague()
+    today = now.date()
+    last_run = settings.get("last_run_date", "").strip()
+
+    # Search up to 35 days in the future for the next occurrence
+    for day_offset in range(35):
+        cand_date = today + timedelta(days=day_offset)
+        cand_dt = datetime(cand_date.year, cand_date.month, cand_date.day, sh, sm, tzinfo=now.tzinfo)
+
+        # If checking today, must not have run yet today and must be after now
+        if day_offset == 0:
+            if last_run == today.strftime("%Y-%m-%d") or now >= cand_dt:
+                continue
+
+        if is_scheduled_day(frequency, cand_dt):
+            days_names = ["Pondělí", "Úterý", "Středa", "Čtvrtek", "Pátek", "Sobota", "Neděle"]
+            day_name = days_names[cand_date.weekday()]
+            if day_offset == 0:
+                return f"Dnes ({cand_date.strftime('%d. %m. %Y')} v {send_time})"
+            elif day_offset == 1:
+                return f"Zítra ({cand_date.strftime('%d. %m. %Y')} v {send_time})"
+            else:
+                return f"{day_name} {cand_date.strftime('%d. %m. %Y')} v {send_time}"
+
+    return f"V nejbližším termínu v {send_time}"
+
+
 @app.route("/admin/dashboard", methods=["GET"])
 @admin_required
 def admin_dashboard():
     pending = get_pending_approvals()
     all_people = get_all_people()
     settings = get_all_settings()
+    now_cz = get_now_prague()
     return render_template(
         "admin_dashboard.html",
         pending=pending,
         all_people=all_people,
         settings=settings,
+        scheduler_running=is_scheduler_running(),
+        current_server_time=now_cz.strftime("%d. %m. %Y v %H:%M"),
+        next_scheduled_run=get_next_scheduled_run(settings),
     )
 
 
@@ -679,6 +749,7 @@ def run_notification_dispatch(force=False, override_days_ahead=None, send_to_adm
         include_birthdays=include_birthdays,
         include_namedays=include_namedays,
         include_anniversaries=include_anniversaries,
+        reference_date=get_today_prague(),
     )
     approved = get_approved_people()
 
@@ -800,7 +871,7 @@ def run_notification_dispatch(force=False, override_days_ahead=None, send_to_adm
                 sent_recipients += 1
                 sent_events += len(sample_events)
 
-    now = datetime.now()
+    now = get_now_prague()
     today_str = now.strftime("%Y-%m-%d")
     time_str = now.strftime("%d. %m. %Y v %H:%M")
 
@@ -827,9 +898,10 @@ def send_notifications():
 def background_notification_scheduler():
     """
     Background daemon running in the Flask process.
-    Checks periodically if it is time to dispatch notifications based on frequency and time.
+    Checks periodically if it is time to dispatch notifications based on Europe/Prague time.
     Also handles day-of-event notifications (notify_on_event_day).
     """
+    logger.info("Vlákno plánovače bylo nastartováno.")
     time.sleep(5)
     while True:
         try:
@@ -839,15 +911,17 @@ def background_notification_scheduler():
                 send_time = settings.get("send_time", "08:00").strip()
                 notify_on_event_day = settings.get("notify_on_event_day", "1") == "1"
                 last_run_date = settings.get("last_run_date", "").strip()
-                now = datetime.now()
+
+                now = get_now_prague()
                 today_str = now.strftime("%Y-%m-%d")
                 current_time_str = now.strftime("%H:%M")
 
                 if last_run_date != today_str and current_time_str >= send_time:
                     is_main_run = is_scheduled_day(frequency, now)
                     if is_main_run:
-                        logging.info(f"Spouštím hlavní {frequency} rozesílání oznámení ({current_time_str})...")
-                        run_notification_dispatch(force=False)
+                        logger.info(f"Spouštím hlavní {frequency} rozesílání oznámení ({current_time_str} Europe/Prague)...")
+                        success, status_msg, sent_events = run_notification_dispatch(force=False)
+                        logger.info(f"Výsledek automatického rozesílání: {status_msg}")
                     elif notify_on_event_day:
                         # Check if anyone has an event TODAY (days_ahead = 0)
                         today_events = get_upcoming_events(
@@ -855,32 +929,45 @@ def background_notification_scheduler():
                             include_birthdays=settings.get("notify_birthdays") == "1",
                             include_namedays=settings.get("notify_namedays") == "1",
                             include_anniversaries=settings.get("notify_anniversaries") == "1",
+                            reference_date=now.date(),
                         )
                         if today_events:
-                            logging.info(f"Nalezeni dnešní oslavenci ({len(today_events)}). Spouštím ranní upozornění v den události...")
-                            run_notification_dispatch(force=True, override_days_ahead=0)
+                            logger.info(f"Nalezeni dnešní oslavenci ({len(today_events)}). Spouštím ranní upozornění v den události...")
+                            success, status_msg, sent_events = run_notification_dispatch(force=True, override_days_ahead=0)
+                            logger.info(f"Výsledek upozornění v den události: {status_msg}")
                         else:
-                            # No events today -> mark today as checked
+                            # No events today -> mark today as checked so we don't repeat query every 30s
                             set_setting("last_run_date", today_str)
                             set_setting("last_run_time", now.strftime("%d. %m. %Y v %H:%M"))
                             set_setting("last_run_status", f"Žádní dnešní oslavenci ({now.strftime('%d. %m. %Y v %H:%M')})")
         except Exception as exc:
-            logging.error(f"Chyba v plánovači automatického rozesílání: {exc}")
+            logger.error(f"Chyba v plánovači automatického rozesílání: {exc}", exc_info=True)
         time.sleep(30)
 
 
-_scheduler_started = False
+_scheduler_thread = None
+_scheduler_lock = threading.Lock()
+
+
+def is_scheduler_running() -> bool:
+    global _scheduler_thread
+    return _scheduler_thread is not None and _scheduler_thread.is_alive()
 
 
 def start_scheduler():
-    global _scheduler_started
-    if not _scheduler_started:
-        _scheduler_started = True
-        t = threading.Thread(target=background_notification_scheduler, daemon=True, name="NotificationScheduler")
-        t.start()
+    global _scheduler_thread
+    with _scheduler_lock:
+        if _scheduler_thread is None or not _scheduler_thread.is_alive():
+            _scheduler_thread = threading.Thread(
+                target=background_notification_scheduler,
+                daemon=True,
+                name="NotificationScheduler",
+            )
+            _scheduler_thread.start()
+            logger.info("Plánovací vlákno (NotificationScheduler) bylo inicializováno.")
 
 
-# Start background worker when app initializes (guarded against werkzeug reloader duplicate)
+# Start background worker on initialization
 if os.environ.get("WERKZEUG_RUN_MAIN") == "true" or os.environ.get("FLASK_DEBUG") != "1":
     start_scheduler()
 
