@@ -432,6 +432,98 @@ def update_settings(settings_dict):
         set_setting(k, v)
 
 
+def _safe_annual_date(year, month, day):
+    """Return date(year, month, day), falling back to Feb 28 for Feb 29 in non-leap years."""
+    try:
+        return date(year, month, day)
+    except ValueError:
+        if month == 2 and day == 29:
+            return date(year, 2, 28)
+        raise
+
+
+def _parse_name_day_month_day(raw_value):
+    """Parse name_day string ('DD.MM' or 'MM-DD') into (month, day) ints, or (None, None)."""
+    s = str(raw_value or "").strip()
+    if "." in s:
+        day, month = s.split(".")[:2]
+    elif "-" in s:
+        month, day = s.split("-")[:2]
+    else:
+        return None, None
+    return int(month), int(day)
+
+
+def get_events_in_range(
+    start_date,
+    end_date,
+    include_birthdays=True,
+    include_namedays=True,
+    include_anniversaries=True,
+    reference_date=None,
+):
+    """
+    Return all approved people's events falling within [start_date, end_date] (inclusive).
+    Each item is (person_dict, event_type, event_date, days_until, years_count).
+    """
+    if reference_date is not None:
+        today = reference_date
+    else:
+        try:
+            from zoneinfo import ZoneInfo
+            today = datetime.now(ZoneInfo("Europe/Prague")).date()
+        except Exception:
+            today = date.today()
+
+    if end_date < start_date:
+        return []
+
+    results = []
+    people = get_approved_people()
+    years = range(start_date.year, end_date.year + 1)
+
+    for p in people:
+        events = []
+        if include_birthdays and p["date_of_birth"]:
+            try:
+                dob = date.fromisoformat(p["date_of_birth"])
+                for y in years:
+                    ev_date = _safe_annual_date(y, dob.month, dob.day)
+                    if start_date <= ev_date <= end_date:
+                        age = y - dob.year
+                        events.append(("birthday", ev_date, (ev_date - today).days, age))
+            except ValueError:
+                pass
+
+        if include_namedays and p["name_day"]:
+            try:
+                month, day = _parse_name_day_month_day(p["name_day"])
+                if month and day:
+                    for y in years:
+                        ev_date = _safe_annual_date(y, month, day)
+                        if start_date <= ev_date <= end_date:
+                            events.append(("name_day", ev_date, (ev_date - today).days, None))
+            except (ValueError, AttributeError):
+                pass
+
+        if include_anniversaries and p["first_day_job"]:
+            try:
+                fdj = date.fromisoformat(p["first_day_job"])
+                for y in years:
+                    ev_date = _safe_annual_date(y, fdj.month, fdj.day)
+                    if start_date <= ev_date <= end_date:
+                        years_anniv = y - fdj.year
+                        events.append(("job_anniversary", ev_date, (ev_date - today).days, years_anniv))
+            except ValueError:
+                pass
+
+        for event_type, event_date, days_until, years_count in events:
+            results.append((dict(p), event_type, event_date, days_until, years_count))
+
+    results.sort(key=lambda item: (item[2], item[0].get("name", ""), item[1]))
+    return results
+
+
 def get_upcoming_events(days_ahead=30, include_birthdays=True, include_namedays=True, include_anniversaries=True, reference_date=None):
     if reference_date is not None:
         today = reference_date
@@ -442,56 +534,14 @@ def get_upcoming_events(days_ahead=30, include_birthdays=True, include_namedays=
         except Exception:
             today = date.today()
     cutoff = today + timedelta(days=days_ahead)
-    results = []
-    people = get_approved_people()
-    for p in people:
-        events = []
-        if include_birthdays and p["date_of_birth"]:
-            try:
-                dob = date.fromisoformat(p["date_of_birth"])
-                next_birthday = date(today.year, dob.month, dob.day)
-                if next_birthday < today:
-                    next_birthday = date(today.year + 1, dob.month, dob.day)
-                if today <= next_birthday <= cutoff:
-                    age = next_birthday.year - dob.year
-                    events.append(("birthday", next_birthday, (next_birthday - today).days, age))
-            except ValueError:
-                pass
-        if include_namedays and p["name_day"]:
-            try:
-                s = str(p["name_day"]).strip()
-                if "." in s:
-                    day, month = s.split(".")[:2]
-                elif "-" in s:
-                    month, day = s.split("-")[:2]
-                else:
-                    month, day = None, None
-                if month and day:
-                    nd = date(today.year, int(month), int(day))
-                    if nd < today:
-                        nd = date(today.year + 1, int(month), int(day))
-                    if today <= nd <= cutoff:
-                        events.append(("name_day", nd, (nd - today).days, None))
-            except (ValueError, AttributeError):
-                pass
-        if include_anniversaries and p["first_day_job"]:
-            try:
-                fdj = date.fromisoformat(p["first_day_job"])
-                next_anniv = date(today.year, fdj.month, fdj.day)
-                if next_anniv < today:
-                    next_anniv = date(today.year + 1, fdj.month, fdj.day)
-                if today <= next_anniv <= cutoff:
-                    years_anniv = next_anniv.year - fdj.year
-                    events.append(("job_anniversary", next_anniv, (next_anniv - today).days, years_anniv))
-            except ValueError:
-                pass
-        for ev in events:
-            event_type = ev[0]
-            event_date = ev[1]
-            days_until = ev[2]
-            years_count = ev[3] if len(ev) > 3 else None
-            results.append((dict(p), event_type, event_date, days_until, years_count))
-    return results
+    return get_events_in_range(
+        start_date=today,
+        end_date=cutoff,
+        include_birthdays=include_birthdays,
+        include_namedays=include_namedays,
+        include_anniversaries=include_anniversaries,
+        reference_date=today,
+    )
 
 def create_admin_code(plain_code, expires_minutes=15):
     from werkzeug.security import generate_password_hash

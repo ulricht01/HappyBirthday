@@ -33,7 +33,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("HappyBirthday")
 
-from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
+from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, Response
 
 from db import (
     init_db,
@@ -50,6 +50,7 @@ from db import (
     approve_person,
     reject_person,
     get_upcoming_events,
+    get_events_in_range,
     create_admin_code,
     verify_admin_code,
     get_name_day_for_first_name,
@@ -109,7 +110,7 @@ def enforce_profile_completion():
     start_scheduler()
 
     if session.get("requires_completion"):
-        allowed = {"add_person", "api_name_day", "user_logout", "static"}
+        allowed = {"add_person", "api_name_day", "api_events", "api_events_ics", "user_logout", "static"}
         if request.endpoint and request.endpoint not in allowed:
             flash("Pro dokončení přihlášení musíte nejprve vyplnit své datum narození a datum nástupu do zaměstnání.", "warning")
             return redirect(url_for("add_person"))
@@ -332,6 +333,256 @@ def api_name_day():
             "matches": matches,
         })
     return jsonify({"found": False, "matches": []})
+
+
+# ---------------------------------------------------------------------------
+# API: Calendar Events Export (JSON & iCalendar .ics)
+# ---------------------------------------------------------------------------
+_CALENDAR_EVENT_COLORS = {
+    "birthday": "#de401a",
+    "name_day": "#2e7d32",
+    "job_anniversary": "#1565c0",
+}
+
+
+def _check_calendar_api_key() -> bool:
+    """Verify CALENDAR_API_KEY if configured in environment."""
+    expected = (os.getenv("CALENDAR_API_KEY") or "").strip()
+    if not expected:
+        return True
+
+    auth_header = request.headers.get("Authorization", "")
+    provided = ""
+    if auth_header.lower().startswith("bearer "):
+        provided = auth_header[7:].strip()
+    if not provided:
+        provided = (
+            request.headers.get("X-API-Key")
+            or request.args.get("api_key")
+            or request.args.get("token")
+            or ""
+        ).strip()
+
+    return bool(provided) and secrets.compare_digest(provided, expected)
+
+
+def _format_czech_years_word(count: int) -> str:
+    if count == 1 or (count > 20 and count % 10 == 1):
+        return f"{count} rok"
+    if count in (2, 3, 4) or (count > 20 and count % 10 in (2, 3, 4)):
+        return f"{count} roky"
+    return f"{count} let"
+
+
+def _format_calendar_event_title(person_name: str, event_type: str, years_count) -> str:
+    if event_type == "birthday":
+        if years_count and years_count > 0:
+            return f"🎂 {person_name} — {years_count}. narozeniny ({_format_czech_years_word(years_count)})"
+        return f"🎂 {person_name} — Narozeniny"
+    if event_type == "name_day":
+        return f"💐 {person_name} — Svátek"
+    if event_type == "job_anniversary":
+        if years_count and years_count > 0:
+            return f"🏢 {person_name} — {years_count}. pracovní výročí na SPŠUL"
+        return f"🏢 {person_name} — Pracovní výročí na SPŠUL"
+    return f"{person_name} — {event_type}"
+
+
+def _parse_calendar_query_params(default_days_ahead: int = 30):
+    """
+    Parse start/end, year/month, or days_ahead and event type filters.
+    Returns (start_date, end_date, include_flags_dict, error_message).
+    """
+    today = get_today_prague()
+    start_raw = (request.args.get("start") or "").strip()
+    end_raw = (request.args.get("end") or "").strip()
+    year_raw = (request.args.get("year") or "").strip()
+    month_raw = (request.args.get("month") or "").strip()
+    days_raw = (request.args.get("days_ahead") or "").strip()
+
+    try:
+        if start_raw or end_raw:
+            start_date = date.fromisoformat(start_raw[:10]) if start_raw else today
+            end_date = date.fromisoformat(end_raw[:10]) if end_raw else (start_date + timedelta(days=default_days_ahead))
+        elif year_raw:
+            year = int(year_raw)
+            if month_raw:
+                month = int(month_raw)
+                if not 1 <= month <= 12:
+                    return None, None, None, "Parametr 'month' musí být číslo 1 až 12."
+                start_date = date(year, month, 1)
+                if month == 12:
+                    end_date = date(year, 12, 31)
+                else:
+                    end_date = date(year, month + 1, 1) - timedelta(days=1)
+            else:
+                start_date = date(year, 1, 1)
+                end_date = date(year, 12, 31)
+        else:
+            days_ahead = int(days_raw) if days_raw else default_days_ahead
+            if days_ahead < 0 or days_ahead > 1826:
+                return None, None, None, "Parametr 'days_ahead' musí být mezi 0 a 1826."
+            start_date = today
+            end_date = today + timedelta(days=days_ahead)
+    except ValueError:
+        return None, None, None, "Neplatný formát data nebo čísla (použijte YYYY-MM-DD)."
+
+    if end_date < start_date:
+        return None, None, None, "Datum 'end' nesmí být dříve než 'start'."
+    if (end_date - start_date).days > 1826:
+        return None, None, None, "Maximální povolený rozsah je 5 let (1826 dní)."
+
+    types_raw = (request.args.get("types") or "").strip().lower()
+    if types_raw:
+        requested_types = {t.strip() for t in types_raw.split(",") if t.strip()}
+        include_flags = {
+            "include_birthdays": "birthday" in requested_types or "birthdays" in requested_types,
+            "include_namedays": "name_day" in requested_types or "nameday" in requested_types or "name_days" in requested_types,
+            "include_anniversaries": "job_anniversary" in requested_types or "anniversary" in requested_types or "anniversaries" in requested_types,
+        }
+    else:
+        include_flags = {
+            "include_birthdays": True,
+            "include_namedays": True,
+            "include_anniversaries": True,
+        }
+
+    return start_date, end_date, include_flags, None
+
+
+def _add_cors_headers(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Authorization, X-API-Key, Content-Type"
+    return response
+
+
+@app.route("/api/events", methods=["GET", "OPTIONS"])
+def api_events():
+    if request.method == "OPTIONS":
+        return _add_cors_headers(Response("", status=204))
+
+    if not _check_calendar_api_key():
+        return _add_cors_headers(jsonify({"error": "Neplatný nebo chybějící API klíč."})), 401
+
+    start_date, end_date, include_flags, err = _parse_calendar_query_params(default_days_ahead=30)
+    if err:
+        return _add_cors_headers(jsonify({"error": err})), 400
+
+    today = get_today_prague()
+    raw_events = get_events_in_range(
+        start_date=start_date,
+        end_date=end_date,
+        reference_date=today,
+        **include_flags,
+    )
+
+    events = []
+    for person, event_type, ev_date, days_until, years_count in raw_events:
+        date_iso = ev_date.isoformat()
+        end_iso = (ev_date + timedelta(days=1)).isoformat()
+        events.append({
+            "id": f"{event_type}-{person['id']}-{date_iso}",
+            "person_id": person["id"],
+            "person_name": person["name"],
+            "person_email": person["email"],
+            "event_type": event_type,
+            "title": _format_calendar_event_title(person["name"], event_type, years_count),
+            "date": date_iso,
+            "start": date_iso,
+            "end": end_iso,
+            "allDay": True,
+            "years_count": years_count,
+            "days_until": days_until,
+            "color": _CALENDAR_EVENT_COLORS.get(event_type, "#de401a"),
+        })
+
+    if request.args.get("format", "").strip().lower() == "fullcalendar":
+        return _add_cors_headers(jsonify(events))
+
+    return _add_cors_headers(jsonify({
+        "timezone": "Europe/Prague",
+        "range": {
+            "start": start_date.isoformat(),
+            "end": end_date.isoformat(),
+        },
+        "count": len(events),
+        "events": events,
+    }))
+
+
+def _ics_escape(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+    )
+
+
+@app.route("/api/events.ics", methods=["GET"])
+@app.route("/api/calendar.ics", methods=["GET"])
+def api_events_ics():
+    if not _check_calendar_api_key():
+        return Response("Unauthorized: invalid or missing API key.\n", status=401, mimetype="text/plain")
+
+    start_date, end_date, include_flags, err = _parse_calendar_query_params(default_days_ahead=365)
+    if err:
+        return Response(f"Bad Request: {err}\n", status=400, mimetype="text/plain")
+
+    today = get_today_prague()
+    raw_events = get_events_in_range(
+        start_date=start_date,
+        end_date=end_date,
+        reference_date=today,
+        **include_flags,
+    )
+
+    dtstamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//SPSUL//HappyBirthday Calendar API//CS",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-CALNAME:Narozeniny a svátky SPŠUL",
+        "X-WR-TIMEZONE:Europe/Prague",
+    ]
+
+    category_map = {
+        "birthday": "Narozeniny",
+        "name_day": "Svátek",
+        "job_anniversary": "Pracovní výročí",
+    }
+
+    for person, event_type, ev_date, _days_until, years_count in raw_events:
+        dtstart = ev_date.strftime("%Y%m%d")
+        dtend = (ev_date + timedelta(days=1)).strftime("%Y%m%d")
+        uid = f"{event_type}-{person['id']}-{dtstart}@hb.spsul.cz"
+        summary = _format_calendar_event_title(person["name"], event_type, years_count)
+        desc = f"{person['name']} ({person['email']})"
+        category = category_map.get(event_type, "Událost")
+
+        lines.extend([
+            "BEGIN:VEVENT",
+            f"UID:{uid}",
+            f"DTSTAMP:{dtstamp}",
+            f"DTSTART;VALUE=DATE:{dtstart}",
+            f"DTEND;VALUE=DATE:{dtend}",
+            f"SUMMARY:{_ics_escape(summary)}",
+            f"DESCRIPTION:{_ics_escape(desc)}",
+            f"CATEGORIES:{_ics_escape(category)}",
+            "TRANSP:TRANSPARENT",
+            "END:VEVENT",
+        ])
+
+    lines.append("END:VCALENDAR")
+    ics_body = "\r\n".join(lines) + "\r\n"
+    resp = Response(ics_body, mimetype="text/calendar; charset=utf-8")
+    resp.headers["Content-Disposition"] = "inline; filename=spsul-events.ics"
+    return _add_cors_headers(resp)
 
 
 # ---------------------------------------------------------------------------
