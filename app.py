@@ -335,13 +335,17 @@ def api_name_day():
 
 
 # ---------------------------------------------------------------------------
-# API: Export Approved People Data for External Calendar
+# API: Export Approved People Data for External Calendar (Private, API Key required)
 # ---------------------------------------------------------------------------
-def _check_calendar_api_key() -> bool:
-    """Verify CALENDAR_API_KEY if configured in environment."""
+def _verify_calendar_api_key():
+    """
+    Verify CALENDAR_API_KEY from environment.
+    Fails closed: if CALENDAR_API_KEY is not configured, access is denied (503).
+    Returns (ok: bool, status_code: int, error_msg: str | None).
+    """
     expected = (os.getenv("CALENDAR_API_KEY") or "").strip()
     if not expected:
-        return True
+        return False, 503, "API není nakonfigurováno (chybí CALENDAR_API_KEY)."
 
     auth_header = request.headers.get("Authorization", "")
     provided = ""
@@ -355,24 +359,18 @@ def _check_calendar_api_key() -> bool:
             or ""
         ).strip()
 
-    return bool(provided) and secrets.compare_digest(provided, expected)
+    if not provided or not secrets.compare_digest(provided, expected):
+        return False, 401, "Neplatný nebo chybějící API klíč."
+
+    return True, 200, None
 
 
-def _add_cors_headers(response):
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = "Authorization, X-API-Key, Content-Type"
-    return response
-
-
-@app.route("/api/events", methods=["GET", "OPTIONS"])
-@app.route("/api/people", methods=["GET", "OPTIONS"])
+@app.route("/api/events", methods=["GET"])
+@app.route("/api/people", methods=["GET"])
 def api_events():
-    if request.method == "OPTIONS":
-        return _add_cors_headers(Response("", status=204))
-
-    if not _check_calendar_api_key():
-        return _add_cors_headers(jsonify({"error": "Neplatný nebo chybějící API klíč."})), 401
+    ok, status_code, error_msg = _verify_calendar_api_key()
+    if not ok:
+        return jsonify({"error": error_msg}), status_code
 
     people = get_approved_people()
     data = [
@@ -388,10 +386,10 @@ def api_events():
         for p in people
     ]
 
-    return _add_cors_headers(jsonify({
+    return jsonify({
         "count": len(data),
         "people": data,
-    }))
+    })
 
 
 # ---------------------------------------------------------------------------
