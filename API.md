@@ -6,13 +6,16 @@ Private HTTP JSON API for exporting approved staff data (birthdays, Czech name d
 
 ## Configuration & Authentication
 
-The export API is **private and fail-closed**. To enable it, set `CALENDAR_API_KEY` in your server's `.env` file:
+The export API is **private and fail-closed**. To enable it, either:
+
+1. **Generate an API key in the Admin Panel** (`/admin` → *API pro externí kalendář* → *Vygenerovat API klíč*), **or**
+2. Set `CALENDAR_API_KEY` in your server's `.env` file (used as fallback if no key is generated in the admin panel):
 
 ```env
 CALENDAR_API_KEY=your-strong-random-api-key
 ```
 
-> If `CALENDAR_API_KEY` is missing or empty, the API refuses all requests with `503 Service Unavailable`.
+> If no key is configured in either place, the API refuses all requests with `503 Service Unavailable`.
 
 ### Passing the API Key
 

@@ -235,6 +235,112 @@
     </form>
 </div>
 
+<!-- API Key Management Section -->
+<div class="card">
+    <div class="card-header">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+            <div class="card-title">API pro externí kalendář</div>
+            <div>
+                {% if calendar_api_key %}
+                    <span class="chip chip-uspech">● Aktivní</span>
+                {% else %}
+                    <span class="chip chip-neutral">○ Nenastaveno (API zablokováno)</span>
+                {% endif %}
+            </div>
+        </div>
+        <div class="card-subtitle">
+            Soukromé JSON rozhraní (<code>GET /api/events</code>) pro import narozenin, svátků a výročí do jiné aplikace. Bez platného klíče API odmítne každý požadavek.
+        </div>
+    </div>
+
+    <div style="background: var(--color-surface); border: 1px solid var(--color-line); border-radius: 8px; padding: 16px 20px; margin-bottom: 18px;">
+        <div style="margin-bottom: 14px;">
+            <span style="font-size: 0.8rem; color: var(--color-muted); display: block; margin-bottom: 4px;">Adresa API endpointu:</span>
+            <code style="font-size: 0.9rem; word-break: break-all;">{{ api_events_url }}</code>
+        </div>
+
+        {% if calendar_api_key %}
+            <div>
+                <span style="font-size: 0.8rem; color: var(--color-muted); display: block; margin-bottom: 6px;">
+                    Aktuální API klíč
+                    {% if calendar_api_key_source == 'env' %}(načteno z .env){% endif %}:
+                </span>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                    <input
+                        id="apiKeyDisplay"
+                        type="password"
+                        class="input"
+                        value="{{ calendar_api_key }}"
+                        readonly
+                        style="max-width: 420px; font-family: monospace; font-size: 0.9rem;"
+                    >
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleApiKeyVisibility(this)">
+                        👁️ Zobrazit
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="copyApiKey(this)">
+                        📋 Kopírovat klíč
+                    </button>
+                </div>
+                <div class="help" style="margin-top: 8px;">
+                    V externí aplikaci pošlete hlavičku <code>X-API-Key: &lt;klíč&gt;</code> nebo <code>Authorization: Bearer &lt;klíč&gt;</code>.
+                </div>
+            </div>
+        {% else %}
+            <div style="color: var(--color-muted); font-size: 0.92rem;">
+                Zatím není vygenerován žádný API klíč. Vygenerujte jej níže pro povolení přístupu externí aplikaci.
+            </div>
+        {% endif %}
+    </div>
+
+    <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+        <form
+            method="POST"
+            action="/admin/settings/api-key/generate"
+            {% if calendar_api_key %}onsubmit="return confirm('Vygenerováním nového klíče přestane dosavadní klíč okamžitě fungovat. Pokračovat?');"{% endif %}
+        >
+            <button type="submit" class="btn btn-primary btn-sm">
+                🔑 {% if calendar_api_key %}Vygenerovat nový klíč{% else %}Vygenerovat API klíč{% endif %}
+            </button>
+        </form>
+
+        {% if calendar_api_key_source == 'admin' %}
+        <form
+            method="POST"
+            action="/admin/settings/api-key/revoke"
+            onsubmit="return confirm('Opravdu chcete API klíč odstranit? Externí aplikace ztratí přístup.');"
+        >
+            <button type="submit" class="btn btn-secondary btn-sm" style="color: var(--color-chyba);">
+                🗑️ Odstranit klíč
+            </button>
+        </form>
+        {% endif %}
+    </div>
+</div>
+
+<script>
+function toggleApiKeyVisibility(btn) {
+    const input = document.getElementById("apiKeyDisplay");
+    if (!input) return;
+    if (input.type === "password") {
+        input.type = "text";
+        btn.textContent = "🙈 Skrýt";
+    } else {
+        input.type = "password";
+        btn.textContent = "👁️ Zobrazit";
+    }
+}
+
+function copyApiKey(btn) {
+    const input = document.getElementById("apiKeyDisplay");
+    if (!input) return;
+    navigator.clipboard.writeText(input.value).then(() => {
+        const orig = btn.textContent;
+        btn.textContent = "✓ Zkopírováno";
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+    });
+}
+</script>
+
 <!-- All People Section -->
 <div class="card">
     <div class="card-header">

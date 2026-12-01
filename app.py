@@ -337,15 +337,29 @@ def api_name_day():
 # ---------------------------------------------------------------------------
 # API: Export Approved People Data for External Calendar (Private, API Key required)
 # ---------------------------------------------------------------------------
+def get_effective_calendar_api_key():
+    """
+    Returns (api_key, source) where source is 'admin', 'env', or None.
+    Prefers the key generated in the admin panel (app_settings), falling back to CALENDAR_API_KEY env var.
+    """
+    db_key = (get_setting("calendar_api_key") or "").strip()
+    if db_key:
+        return db_key, "admin"
+    env_key = (os.getenv("CALENDAR_API_KEY") or "").strip()
+    if env_key:
+        return env_key, "env"
+    return "", None
+
+
 def _verify_calendar_api_key():
     """
-    Verify CALENDAR_API_KEY from environment.
-    Fails closed: if CALENDAR_API_KEY is not configured, access is denied (503).
+    Verify calendar API key from DB settings or environment.
+    Fails closed: if no key is configured, access is denied (503).
     Returns (ok: bool, status_code: int, error_msg: str | None).
     """
-    expected = (os.getenv("CALENDAR_API_KEY") or "").strip()
+    expected, _source = get_effective_calendar_api_key()
     if not expected:
-        return False, 503, "API není nakonfigurováno (chybí CALENDAR_API_KEY)."
+        return False, 503, "API není nakonfigurováno (chybí API klíč)."
 
     auth_header = request.headers.get("Authorization", "")
     provided = ""
@@ -651,6 +665,11 @@ def admin_dashboard():
     all_people = get_all_people()
     settings = get_all_settings()
     now_cz = get_now_prague()
+    api_key, api_key_source = get_effective_calendar_api_key()
+    api_events_url = url_for("api_events", _external=True)
+    proto = request.headers.get("X-Forwarded-Proto", "").lower()
+    if proto == "https" or (not api_events_url.startswith("http://localhost") and not api_events_url.startswith("http://127.0.0.1")):
+        api_events_url = api_events_url.replace("http://", "https://", 1)
     return render_template(
         "admin_dashboard.html",
         pending=pending,
@@ -659,7 +678,31 @@ def admin_dashboard():
         scheduler_running=is_scheduler_running(),
         current_server_time=now_cz.strftime("%d. %m. %Y v %H:%M"),
         next_scheduled_run=get_next_scheduled_run(settings),
+        calendar_api_key=api_key,
+        calendar_api_key_source=api_key_source,
+        api_events_url=api_events_url,
     )
+
+
+@app.route("/admin/settings/api-key/generate", methods=["POST"])
+@admin_required
+def admin_generate_api_key():
+    new_key = "hb_" + secrets.token_urlsafe(32)
+    set_setting("calendar_api_key", new_key)
+    flash("Nový API klíč byl vygenerován a aktivován. Zkopírujte si jej do externí aplikace.", "success")
+    return redirect(url_for("admin_dashboard"))
+
+
+@app.route("/admin/settings/api-key/revoke", methods=["POST"])
+@admin_required
+def admin_revoke_api_key():
+    set_setting("calendar_api_key", "")
+    env_key = (os.getenv("CALENDAR_API_KEY") or "").strip()
+    if env_key:
+        flash("API klíč ze správy byl odstraněn. Pozor: na serveru je stále nastaven záložní CALENDAR_API_KEY v .env.", "warning")
+    else:
+        flash("API klíč byl odstraněn. Přístup k /api/events je nyní zablokován.", "info")
+    return redirect(url_for("admin_dashboard"))
 
 
 @app.route("/admin/settings/notifications", methods=["POST"])
