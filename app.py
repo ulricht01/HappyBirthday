@@ -65,6 +65,7 @@ from emailer import (
     send_admin_code,
     send_event_notifications,
     verify_smtp_config,
+    _format_event_label,
 )
 import czech_calendar
 from entra_auth import (
@@ -658,6 +659,49 @@ def get_next_scheduled_run(settings: dict) -> str:
     return f"V nejbližším termínu v {send_time}"
 
 
+def _format_days_until_cz(days_until: int) -> str:
+    if days_until == 0:
+        return "Dnes! 🎉"
+    if days_until == 1:
+        return "Zítra"
+    if days_until in (2, 3, 4):
+        return f"Za {days_until} dny"
+    return f"Za {days_until} dní"
+
+
+def _get_closest_events(reference_date: date):
+    """Return list of closest upcoming event dicts (all events sharing the minimum days_until)."""
+    upcoming = get_upcoming_events(
+        days_ahead=366,
+        include_birthdays=True,
+        include_namedays=True,
+        include_anniversaries=True,
+        reference_date=reference_date,
+    )
+    if not upcoming:
+        return []
+
+    min_days = min(item[3] for item in upcoming)
+    closest = []
+    for person, event_type, ev_date, days_until, years_count in upcoming:
+        if days_until != min_days:
+            continue
+        closest.append({
+            "person_name": person["name"],
+            "person_email": person["email"],
+            "event_type": event_type,
+            "event_label": _format_event_label({
+                "event_type": event_type,
+                "years_count": years_count,
+            }),
+            "date_formatted": ev_date.strftime("%d. %m. %Y"),
+            "days_until": days_until,
+            "when_label": _format_days_until_cz(days_until),
+            "years_count": years_count,
+        })
+    return closest
+
+
 @app.route("/admin/dashboard", methods=["GET"])
 @admin_required
 def admin_dashboard():
@@ -665,6 +709,7 @@ def admin_dashboard():
     all_people = get_all_people()
     settings = get_all_settings()
     now_cz = get_now_prague()
+    closest_events = _get_closest_events(now_cz.date())
     api_key, api_key_source = get_effective_calendar_api_key()
     api_events_url = url_for("api_events", _external=True)
     proto = request.headers.get("X-Forwarded-Proto", "").lower()
@@ -675,6 +720,7 @@ def admin_dashboard():
         pending=pending,
         all_people=all_people,
         settings=settings,
+        closest_events=closest_events,
         scheduler_running=is_scheduler_running(),
         current_server_time=now_cz.strftime("%d. %m. %Y v %H:%M"),
         next_scheduled_run=get_next_scheduled_run(settings),

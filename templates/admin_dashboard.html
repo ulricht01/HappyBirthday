@@ -18,6 +18,56 @@
     </div>
 </div>
 
+<!-- Closest Upcoming Event Section -->
+<div class="card">
+    <div class="card-header">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+            <div class="card-title">Nejbližší událost</div>
+            {% if closest_events %}
+                {% if closest_events[0].days_until == 0 %}
+                <span class="chip chip-uspech">{{ closest_events[0].when_label }}</span>
+                {% else %}
+                <span class="chip chip-varovani">{{ closest_events[0].when_label }} ({{ closest_events[0].date_formatted }})</span>
+                {% endif %}
+            {% else %}
+                <span class="chip chip-neutral">Žádné události</span>
+            {% endif %}
+        </div>
+        <div class="card-subtitle">
+            Nejbližší narozeniny, svátek nebo pracovní výročí mezi schválenými kolegy.
+        </div>
+    </div>
+
+    {% if closest_events %}
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+            {% for ev in closest_events %}
+            <div style="background: var(--color-surface); border: 1px solid var(--color-line); border-radius: 8px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                <div>
+                    <div style="font-weight: 600; font-size: 1.05rem; color: var(--color-ink);">
+                        {{ ev.person_name }}
+                    </div>
+                    <div style="font-size: 0.9rem; color: var(--color-muted); margin-top: 2px;">
+                        {{ ev.event_label }} &bull; {{ ev.person_email }}
+                    </div>
+                </div>
+                <div style="text-align: right;">
+                    <div style="font-weight: 600; color: var(--color-accent);">
+                        {{ ev.date_formatted }}
+                    </div>
+                    <div style="font-size: 0.85rem; color: var(--color-muted);">
+                        {{ ev.when_label }}
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    {% else %}
+        <div style="padding: 16px; text-align: center; color: var(--color-muted);">
+            Mezi schválenými kolegy zatím nejsou žádné nadcházející události.
+        </div>
+    {% endif %}
+</div>
+
 <!-- Pending Approvals Section -->
 <div class="card">
     <div class="card-header">
