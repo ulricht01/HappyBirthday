@@ -231,28 +231,77 @@ def index():
     return redirect(url_for("add_person"))
 
 
+def _sanitize_real_date(raw_val, allow_future: bool = False):
+    """
+    Validate an ISO date string (YYYY-MM-DD) and reject placeholder dates like 0001-01-01.
+    Returns normalized 'YYYY-MM-DD' string or None if missing/invalid.
+    """
+    if not raw_val:
+        return None
+    s = str(raw_val).split("T")[0].strip()
+    try:
+        parsed = date.fromisoformat(s)
+    except ValueError:
+        return None
+    today = get_today_prague()
+    if parsed.year < 1920 or parsed.year > today.year + 5:
+        return None
+    if not allow_future and parsed > today:
+        return None
+    return parsed.isoformat()
+
+
 @app.route("/add", methods=["GET", "POST"])
 def add_person():
     if is_admin_session():
         return redirect(url_for("list_people"))
 
     entra_user = session.get("entra_user", {})
+    today_iso = get_today_prague().isoformat()
 
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         name = request.form.get("name", "").strip()
-        date_of_birth = request.form.get("date_of_birth", "").strip() or None
-        first_day_job = request.form.get("first_day_job", "").strip() or None
+        raw_dob = request.form.get("date_of_birth", "").strip()
+        raw_fdj = request.form.get("first_day_job", "").strip()
         name_day = request.form.get("name_day", "").strip() or None
         about_info = request.form.get("about_info", "").strip()
 
-        if not email or not name or not date_of_birth or not first_day_job or not name_day:
-            flash("Všechny údaje (jméno, e-mail, datum narození, nástup do zaměstnání i datum svátku) jsou povinné. Pouze pole 'Něco o mně' je volitelné.", "error")
+        form_data = {
+            "name": name,
+            "email": email,
+            "date_of_birth": raw_dob,
+            "first_day_job": raw_fdj,
+            "name_day": name_day or "",
+            "about_info": about_info,
+        }
+
+        def _render_error():
             return render_template(
                 "add_person.html",
                 entra_user=entra_user,
                 entra_configured=is_entra_configured(),
+                form_data=form_data,
+                today_iso=today_iso,
+                show_manual_form=True,
             )
+
+        date_of_birth = _sanitize_real_date(raw_dob, allow_future=False)
+        first_day_job = _sanitize_real_date(raw_fdj, allow_future=True)
+
+        if not email or not name or not raw_dob or not raw_fdj or not name_day:
+            flash("Všechny údaje (jméno, e-mail, datum narození, nástup do zaměstnání i datum svátku) jsou povinné. Pouze pole 'Něco o mně' je volitelné.", "error")
+            return _render_error()
+
+        if not date_of_birth:
+            flash("Zadejte prosím platné datum narození (rok od 1920 do dneška).", "error")
+            form_data["date_of_birth"] = ""
+            return _render_error()
+
+        if not first_day_job:
+            flash("Zadejte prosím platné datum nástupu do zaměstnání (rok od 1920).", "error")
+            form_data["first_day_job"] = ""
+            return _render_error()
 
         # Validate and normalize name_day format (DD.MM)
         clean_nd = str(name_day).strip()
@@ -274,11 +323,7 @@ def add_person():
 
         if not valid_nd:
             flash("Zadejte prosím platné datum svátku ve formátu DD.MM (např. 25.11 nebo 19.03).", "error")
-            return render_template(
-                "add_person.html",
-                entra_user=entra_user,
-                entra_configured=is_entra_configured(),
-            )
+            return _render_error()
 
         # If user came from verified Entra login, update profile and activate
         if entra_user and entra_user.get("email") == email:
@@ -311,6 +356,9 @@ def add_person():
         "add_person.html",
         entra_user=entra_user,
         entra_configured=is_entra_configured(),
+        form_data=None,
+        today_iso=today_iso,
+        show_manual_form=bool(entra_user and entra_user.get("email")),
     )
 
 
@@ -457,8 +505,12 @@ def auth_callback():
 
         # Regular school employee logged in via Entra:
         existing_person = get_person_by_email(email)
-        effective_dob = dob or (existing_person["date_of_birth"] if existing_person else None)
-        effective_fdj = fdj or (existing_person["first_day_job"] if existing_person else None)
+        effective_dob = _sanitize_real_date(dob, allow_future=False) or (
+            _sanitize_real_date(existing_person["date_of_birth"], allow_future=False) if existing_person else None
+        )
+        effective_fdj = _sanitize_real_date(fdj, allow_future=True) or (
+            _sanitize_real_date(existing_person["first_day_job"], allow_future=True) if existing_person else None
+        )
         effective_nd = (existing_person["name_day"] if existing_person and existing_person["name_day"] else None) or code_nd
 
         session["entra_user"] = {

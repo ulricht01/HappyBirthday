@@ -116,18 +116,25 @@ def exchange_code_for_user_info(code: str, redirect_uri: str) -> dict:
     birthday = user_data.get("birthday")  # e.g. "0000-03-19" or ISO date
     hire_date = user_data.get("employeeHireDate")
 
-    formatted_dob = None
-    if birthday:
-        # Normalize birthday if provided
-        parts = birthday.split("T")[0].split("-")
-        if len(parts) == 3:
-            formatted_dob = f"{parts[0]}-{parts[1]}-{parts[2]}"
+    def _normalize_entra_date(raw_val):
+        if not raw_val:
+            return None
+        date_part = str(raw_val).split("T")[0].strip()
+        parts = date_part.split("-")
+        if len(parts) != 3:
+            return None
+        try:
+            y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
+            if y < 1920 or y > 2100:
+                return None
+            from datetime import date as _date
+            _date(y, m, d)
+            return f"{y:04d}-{m:02d}-{d:02d}"
+        except ValueError:
+            return None
 
-    formatted_hire = None
-    if hire_date:
-        parts = hire_date.split("T")[0].split("-")
-        if len(parts) == 3:
-            formatted_hire = f"{parts[0]}-{parts[1]}-{parts[2]}"
+    formatted_dob = _normalize_entra_date(birthday)
+    formatted_hire = _normalize_entra_date(hire_date)
 
     return {
         "oid": user_data.get("id"),

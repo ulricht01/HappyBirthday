@@ -80,14 +80,22 @@
         </div>
     </div>
 
+    {% if not show_manual_form %}
+    <div id="manual-toggle-wrap" style="text-align: center; margin: 18px 0 8px;">
+        <button type="button" id="show-manual-btn" class="btn btn-secondary btn-sm" style="color: var(--color-muted);">
+            Přihlášení přes Microsoft nefunguje? Zobrazit ruční registraci
+        </button>
+    </div>
+    {% endif %}
+
     <!-- Main Form Card -->
-    <div class="card">
+    <div class="card" id="manual-form-card" {% if not show_manual_form %}style="display: none;"{% endif %}>
         <form method="POST" action="/add" id="profile-form">
             <div class="field">
                 <label for="name" class="label">Jméno a příjmení *</label>
                 <input type="text" id="name" name="name" class="input" required
                        placeholder="např. Mgr. Kateřina Novotná"
-                       value="{{ entra_user.name if entra_user else '' }}"
+                       value="{{ form_data.name if form_data else (entra_user.name if entra_user else '') }}"
                        autocomplete="name">
                 <div class="help" id="name-detected-hint">Zadejte své jméno — systém z něj automaticky vyhledá váš svátek v českém kalendáři.</div>
             </div>
@@ -96,7 +104,7 @@
                 <label for="email" class="label">Školní e-mail (@spsul.cz) *</label>
                 <input type="email" id="email" name="email" class="input" required
                        placeholder="např. novotnak@spsul.cz"
-                       value="{{ entra_user.email if entra_user else '' }}"
+                       value="{{ form_data.email if form_data else (entra_user.email if entra_user else '') }}"
                        {% if entra_user and entra_user.email %}readonly style="background: var(--color-surface); cursor: not-allowed;"{% endif %}
                        autocomplete="email">
                 <div class="help">
@@ -112,14 +120,16 @@
                 <div class="field">
                     <label for="date_of_birth" class="label">Datum narození *</label>
                     <input type="date" id="date_of_birth" name="date_of_birth" class="input" required
-                           value="{{ entra_user.date_of_birth if entra_user else '' }}">
+                           min="1920-01-01" {% if today_iso %}max="{{ today_iso }}"{% endif %}
+                           value="{{ form_data.date_of_birth if form_data else (entra_user.date_of_birth if entra_user else '') }}">
                     <div class="help">Povinný údaj pro gratulaci k narozeninám.</div>
                 </div>
 
                 <div class="field">
                     <label for="first_day_job" class="label">Nástup do zaměstnání (SPŠUL) *</label>
                     <input type="date" id="first_day_job" name="first_day_job" class="input" required
-                           value="{{ entra_user.first_day_job if entra_user else '' }}">
+                           min="1920-01-01"
+                           value="{{ form_data.first_day_job if form_data else (entra_user.first_day_job if entra_user else '') }}">
                     <div class="help">Povinný údaj pro připomínání pracovního výročí.</div>
                 </div>
             </div>
@@ -132,7 +142,7 @@
                            placeholder="např. 25.11"
                            pattern="\d{1,2}\.\d{1,2}"
                            maxlength="5"
-                           value="{{ entra_user.name_day if entra_user else '' }}">
+                           value="{{ form_data.name_day if form_data else (entra_user.name_day if entra_user else '') }}">
                     <span id="name-day-label" style="font-size: 0.95rem; font-weight: 500; color: var(--color-accent-text);"></span>
                 </div>
                 <div class="help" id="name-day-help">
@@ -143,7 +153,7 @@
             <div class="field">
                 <label for="about_info" class="label">Něco o mně (volitelné)</label>
                 <textarea id="about_info" name="about_info" class="textarea"
-                          placeholder="Např. oblíbená káva, koníčky nebo jakou máte rádi čokoládu k narozeninám..."></textarea>
+                          placeholder="Např. oblíbená káva, koníčky nebo jakou máte rádi čokoládu k narozeninám...">{{ form_data.about_info if form_data else '' }}</textarea>
                 <div class="help">Zobrazí se správci a v interních přehledech.</div>
             </div>
 
@@ -221,6 +231,39 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
             })
             .catch(() => {});
+    }
+
+    const showManualBtn = document.getElementById("show-manual-btn");
+    const manualToggleWrap = document.getElementById("manual-toggle-wrap");
+    const manualFormCard = document.getElementById("manual-form-card");
+    if (showManualBtn && manualFormCard) {
+        showManualBtn.addEventListener("click", function () {
+            manualFormCard.style.display = "block";
+            if (manualToggleWrap) manualToggleWrap.style.display = "none";
+        });
+    }
+
+    const profileForm = document.getElementById("profile-form");
+    if (profileForm) {
+        profileForm.addEventListener("submit", function (e) {
+            const dobInput = document.getElementById("date_of_birth");
+            const fdjInput = document.getElementById("first_day_job");
+            const dobVal = (dobInput && dobInput.value || "").trim();
+            const fdjVal = (fdjInput && fdjInput.value || "").trim();
+            const dobYear = dobVal ? parseInt(dobVal.split("-")[0], 10) : 0;
+            const fdjYear = fdjVal ? parseInt(fdjVal.split("-")[0], 10) : 0;
+            if (!dobVal || isNaN(dobYear) || dobYear < 1920) {
+                e.preventDefault();
+                alert("Zadejte prosím platné datum narození (rok od 1920).");
+                if (dobInput) dobInput.focus();
+                return;
+            }
+            if (!fdjVal || isNaN(fdjYear) || fdjYear < 1920) {
+                e.preventDefault();
+                alert("Zadejte prosím platné datum nástupu do zaměstnání (rok od 1920).");
+                if (fdjInput) fdjInput.focus();
+            }
+        });
     }
 
     nameDayInput.addEventListener("input", function () {
