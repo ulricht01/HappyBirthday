@@ -330,9 +330,12 @@ def add_person():
             add_or_update_person_entra(
                 email, name, date_of_birth, first_day_job, name_day, about_info, status="approved"
             )
+            session["entra_user"]["name"] = name
             session["entra_user"]["date_of_birth"] = date_of_birth or ""
             session["entra_user"]["first_day_job"] = first_day_job or ""
             session["entra_user"]["name_day"] = name_day or ""
+            session["entra_user"]["about_info"] = about_info
+            session["user_name"] = name
             session.pop("requires_completion", None)
             flash("Váš profil byl úspěšně uložen! Oznámení o narozeninách a svátcích kolegů vám budou chodit automaticky.", "success")
             return redirect(url_for("verify_success"))
@@ -352,13 +355,28 @@ def add_person():
         flash("Ověřovací kód byl odeslán na váš e-mail. Zkontrolujte prosím svoji doručenou poštu.", "info")
         return redirect(url_for("verify_code"))
 
+    # On GET: load existing data from DB if user is signed in so nothing is lost on edit
+    prefill_data = None
+    lookup_email = (entra_user.get("email") or session.get("user_email") or "").strip().lower()
+    if lookup_email:
+        db_person = get_person_by_email(lookup_email)
+        if db_person:
+            prefill_data = {
+                "name": db_person.get("name") or entra_user.get("name") or "",
+                "email": db_person.get("email") or lookup_email,
+                "date_of_birth": _sanitize_real_date(db_person.get("date_of_birth"), allow_future=False) or entra_user.get("date_of_birth") or "",
+                "first_day_job": _sanitize_real_date(db_person.get("first_day_job"), allow_future=True) or entra_user.get("first_day_job") or "",
+                "name_day": db_person.get("name_day") or entra_user.get("name_day") or "",
+                "about_info": db_person.get("about_info") or "",
+            }
+
     return render_template(
         "add_person.html",
         entra_user=entra_user,
         entra_configured=is_entra_configured(),
-        form_data=None,
+        form_data=prefill_data,
         today_iso=today_iso,
-        show_manual_form=bool(entra_user and entra_user.get("email")),
+        show_manual_form=bool(prefill_data or (entra_user and entra_user.get("email"))),
     )
 
 
@@ -505,42 +523,45 @@ def auth_callback():
 
         # Regular school employee logged in via Entra:
         existing_person = get_person_by_email(email)
-        effective_dob = _sanitize_real_date(dob, allow_future=False) or (
+        effective_name = (existing_person.get("name") if existing_person and existing_person.get("name") else None) or name
+        effective_dob = (
             _sanitize_real_date(existing_person["date_of_birth"], allow_future=False) if existing_person else None
-        )
-        effective_fdj = _sanitize_real_date(fdj, allow_future=True) or (
+        ) or _sanitize_real_date(dob, allow_future=False)
+        effective_fdj = (
             _sanitize_real_date(existing_person["first_day_job"], allow_future=True) if existing_person else None
-        )
+        ) or _sanitize_real_date(fdj, allow_future=True)
         effective_nd = (existing_person["name_day"] if existing_person and existing_person["name_day"] else None) or code_nd
+        effective_about = (existing_person.get("about_info") or "") if existing_person else ""
 
         session["entra_user"] = {
             "email": email,
-            "name": name,
+            "name": effective_name,
             "date_of_birth": effective_dob or "",
             "first_day_job": effective_fdj or "",
             "name_day": effective_nd or "",
+            "about_info": effective_about,
         }
         session["user_email"] = email
-        session["user_name"] = name
+        session["user_name"] = effective_name
 
         # If birth date or hire date is missing in Entra, force user to complete both!
         if not effective_dob or not effective_fdj:
             session["requires_completion"] = True
-            flash(f"Vítejte, {name}! Váš školní účet Microsoft Entra ID nemá vyplněné datum narození a/nebo datum nástupu do zaměstnání. Doplňte prosím obě povinná pole níže pro dokončení aktivace.", "warning")
+            flash(f"Vítejte, {effective_name}! Váš školní účet Microsoft Entra ID nemá vyplněné datum narození a/nebo datum nástupu do zaměstnání. Doplňte prosím obě povinná pole níže pro dokončení aktivace.", "warning")
             return redirect(url_for("add_person"))
 
         # Both dates are present -> save directly as approved!
         add_or_update_person_entra(
             email=email,
-            name=name,
+            name=effective_name,
             date_of_birth=effective_dob,
             first_day_job=effective_fdj,
             name_day=effective_nd,
-            about_info=existing_person["about_info"] if existing_person else "",
+            about_info=effective_about,
             status="approved",
         )
         session.pop("requires_completion", None)
-        flash(f"Vítejte, {name}! Váš profil je aktivní a e-mailová upozornění vám budou chodit.", "success")
+        flash(f"Vítejte, {effective_name}! Váš profil je aktivní a e-mailová upozornění vám budou chodit.", "success")
         return redirect(url_for("verify_success"))
     except Exception as exc:
         flash(f"Chyba při zpracování účtu Microsoft Entra ID: {exc}", "error")
