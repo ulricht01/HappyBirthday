@@ -266,6 +266,7 @@ def add_person():
         raw_fdj = request.form.get("first_day_job", "").strip()
         name_day = request.form.get("name_day", "").strip() or None
         about_info = request.form.get("about_info", "").strip()
+        notifications_enabled = 1 if request.form.get("notifications_enabled") else 0
 
         form_data = {
             "name": name,
@@ -274,6 +275,7 @@ def add_person():
             "first_day_job": raw_fdj,
             "name_day": name_day or "",
             "about_info": about_info,
+            "notifications_enabled": notifications_enabled,
         }
 
         def _render_error():
@@ -328,16 +330,21 @@ def add_person():
         # If user came from verified Entra login, update profile and activate
         if entra_user and entra_user.get("email") == email:
             add_or_update_person_entra(
-                email, name, date_of_birth, first_day_job, name_day, about_info, status="approved"
+                email, name, date_of_birth, first_day_job, name_day, about_info,
+                status="approved", notifications_enabled=notifications_enabled,
             )
             session["entra_user"]["name"] = name
             session["entra_user"]["date_of_birth"] = date_of_birth or ""
             session["entra_user"]["first_day_job"] = first_day_job or ""
             session["entra_user"]["name_day"] = name_day or ""
             session["entra_user"]["about_info"] = about_info
+            session["entra_user"]["notifications_enabled"] = notifications_enabled
             session["user_name"] = name
             session.pop("requires_completion", None)
-            flash("Váš profil byl úspěšně uložen! Oznámení o narozeninách a svátcích kolegů vám budou chodit automaticky.", "success")
+            if notifications_enabled:
+                flash("Váš profil byl úspěšně uložen! Oznámení o narozeninách a svátcích kolegů vám budou chodit automaticky.", "success")
+            else:
+                flash("Váš profil byl úspěšně uložen. E-mailová upozornění máte vypnutá.", "success")
             return redirect(url_for("verify_success"))
 
         # Manual entry -> require email verification code
@@ -346,7 +353,7 @@ def add_person():
 
         add_or_update_person(
             email, name, date_of_birth, first_day_job, name_day,
-            about_info, code, expires,
+            about_info, code, expires, notifications_enabled=notifications_enabled,
         )
 
         send_verification_code(email, code)
@@ -361,6 +368,7 @@ def add_person():
     if lookup_email:
         db_person = get_person_by_email(lookup_email)
         if db_person:
+            db_notif = db_person.get("notifications_enabled")
             prefill_data = {
                 "name": db_person.get("name") or entra_user.get("name") or "",
                 "email": db_person.get("email") or lookup_email,
@@ -368,6 +376,7 @@ def add_person():
                 "first_day_job": _sanitize_real_date(db_person.get("first_day_job"), allow_future=True) or entra_user.get("first_day_job") or "",
                 "name_day": db_person.get("name_day") or entra_user.get("name_day") or "",
                 "about_info": db_person.get("about_info") or "",
+                "notifications_enabled": 1 if db_notif is None else int(bool(db_notif)),
             }
 
     return render_template(
@@ -532,6 +541,8 @@ def auth_callback():
         ) or _sanitize_real_date(fdj, allow_future=True)
         effective_nd = (existing_person["name_day"] if existing_person and existing_person["name_day"] else None) or code_nd
         effective_about = (existing_person.get("about_info") or "") if existing_person else ""
+        raw_notif = existing_person.get("notifications_enabled") if existing_person else 1
+        effective_notif = 1 if raw_notif is None else int(bool(raw_notif))
 
         session["entra_user"] = {
             "email": email,
@@ -540,6 +551,7 @@ def auth_callback():
             "first_day_job": effective_fdj or "",
             "name_day": effective_nd or "",
             "about_info": effective_about,
+            "notifications_enabled": effective_notif,
         }
         session["user_email"] = email
         session["user_name"] = effective_name
@@ -559,6 +571,7 @@ def auth_callback():
             name_day=effective_nd,
             about_info=effective_about,
             status="approved",
+            notifications_enabled=effective_notif,
         )
         session.pop("requires_completion", None)
         flash(f"Vítejte, {effective_name}! Váš profil je aktivní a e-mailová upozornění vám budou chodit.", "success")
@@ -984,6 +997,10 @@ def run_notification_dispatch(force=False, override_days_ahead=None, send_to_adm
         ev_name = (event_person.get("name") or "").strip().lower()
 
         for recipient in approved:
+            rec_notif = recipient.get("notifications_enabled")
+            if rec_notif is not None and not int(rec_notif):
+                continue
+
             rec_id = str(recipient.get("id", "")).strip()
             rec_email = (recipient.get("email") or "").strip().lower()
             rec_name = (recipient.get("name") or "").strip().lower()

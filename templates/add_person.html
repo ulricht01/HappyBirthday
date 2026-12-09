@@ -157,6 +157,19 @@
                 <div class="help">Zobrazí se správci a v interních přehledech.</div>
             </div>
 
+            {% set notif_on = (form_data.notifications_enabled if form_data is not none and form_data.notifications_enabled is defined else (entra_user.notifications_enabled if entra_user and entra_user.notifications_enabled is defined else 1)) %}
+            <div class="field" style="margin-top: 20px; padding: 14px 16px; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: 8px;">
+                <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; margin: 0;">
+                    <input type="checkbox" id="notifications_enabled" name="notifications_enabled" value="1"
+                           {% if notif_on %}checked{% endif %}
+                           style="width: 18px; height: 18px; accent-color: var(--color-accent); flex-shrink: 0;">
+                    <span>🔔 Chci dostávat e-mailová upozornění na události kolegů</span>
+                </label>
+                <div class="help" style="margin-left: 28px; margin-top: 6px;">
+                    Pokud tuto volbu vypnete, nebudou vám chodit žádné e-maily s upozorněními na narozeniny, svátky či výročí kolegů.
+                </div>
+            </div>
+
             <div style="margin-top: 28px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
                 <button type="submit" class="btn btn-primary">
                     {% if session.requires_completion %}

@@ -83,12 +83,20 @@ def init_db():
         "first_day_job TEXT, "
         "name_day TEXT, "
         "about_info TEXT, "
+        "notifications_enabled INTEGER DEFAULT 1, "
         "status TEXT DEFAULT 'pending_verification', "
         "verification_code TEXT, "
         "code_expires_at TEXT, "
         "created_at TEXT NOT NULL, "
         "updated_at TEXT NOT NULL)"
     )
+    if USE_SQLITE:
+        c.execute("PRAGMA table_info(people)")
+        existing_cols = {row["name"] for row in c.fetchall()}
+        if "notifications_enabled" not in existing_cols:
+            c.execute("ALTER TABLE people ADD COLUMN notifications_enabled INTEGER DEFAULT 1")
+    else:
+        c.execute("ALTER TABLE people ADD COLUMN IF NOT EXISTS notifications_enabled INTEGER DEFAULT 1")
     c.execute(
         "CREATE TABLE IF NOT EXISTS admin_codes ("
         "id SERIAL PRIMARY KEY, "
@@ -192,10 +200,11 @@ def get_name_day_info(code_or_month, day=None):
     return row["names"] if row else None
 
 
-def add_or_update_person(email, name, date_of_birth, first_day_job, name_day, about_info, verification_code, code_expires_at):
+def add_or_update_person(email, name, date_of_birth, first_day_job, name_day, about_info, verification_code, code_expires_at, notifications_enabled=1):
     conn = get_connection()
     c = _dict_cursor(conn)
     now = now_iso()
+    notif_val = 1 if notifications_enabled else 0
 
     # Normalize or auto-detect Czech name day (DD.MM)
     if name_day:
@@ -210,20 +219,20 @@ def add_or_update_person(email, name, date_of_birth, first_day_job, name_day, ab
     if existing:
         c.execute(
             "UPDATE people SET name = %s, date_of_birth = %s, first_day_job = %s, "
-            "name_day = %s, about_info = %s, status = 'pending_verification', "
+            "name_day = %s, about_info = %s, notifications_enabled = %s, status = 'pending_verification', "
             "verification_code = %s, code_expires_at = %s, updated_at = %s "
             "WHERE email = %s",
-            (name, date_of_birth, first_day_job, name_day, about_info,
+            (name, date_of_birth, first_day_job, name_day, about_info, notif_val,
              verification_code, code_expires_at, now, email),
         )
         person_id = existing["id"]
     else:
         c.execute(
             "INSERT INTO people (email, name, date_of_birth, first_day_job, name_day, "
-            "about_info, status, verification_code, code_expires_at, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, 'pending_verification', %s, %s, %s, %s) "
+            "about_info, notifications_enabled, status, verification_code, code_expires_at, created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending_verification', %s, %s, %s, %s) "
             "RETURNING id",
-            (email, name, date_of_birth, first_day_job, name_day, about_info,
+            (email, name, date_of_birth, first_day_job, name_day, about_info, notif_val,
              verification_code, code_expires_at, now, now),
         )
         person_id = c.fetchone()["id"]
@@ -232,7 +241,7 @@ def add_or_update_person(email, name, date_of_birth, first_day_job, name_day, ab
     return person_id
 
 
-def add_or_update_person_entra(email, name, date_of_birth, first_day_job, name_day, about_info, status="approved"):
+def add_or_update_person_entra(email, name, date_of_birth, first_day_job, name_day, about_info, status="approved", notifications_enabled=1):
     """
     Adds or updates a person verified via Microsoft Entra ID SSO.
     Email verification is skipped as Entra accounts are pre-authenticated.
@@ -240,6 +249,7 @@ def add_or_update_person_entra(email, name, date_of_birth, first_day_job, name_d
     conn = get_connection()
     c = _dict_cursor(conn)
     now = now_iso()
+    notif_val = 1 if notifications_enabled else 0
 
     # Normalize or auto-detect Czech name day (DD.MM)
     if name_day:
@@ -255,20 +265,20 @@ def add_or_update_person_entra(email, name, date_of_birth, first_day_job, name_d
         new_status = "approved" if existing["status"] == "approved" else status
         c.execute(
             "UPDATE people SET name = %s, date_of_birth = %s, first_day_job = %s, "
-            "name_day = %s, about_info = %s, status = %s, "
+            "name_day = %s, about_info = %s, notifications_enabled = %s, status = %s, "
             "verification_code = NULL, code_expires_at = NULL, updated_at = %s "
             "WHERE email = %s",
-            (name, date_of_birth, first_day_job, name_day, about_info,
+            (name, date_of_birth, first_day_job, name_day, about_info, notif_val,
              new_status, now, email),
         )
         person_id = existing["id"]
     else:
         c.execute(
             "INSERT INTO people (email, name, date_of_birth, first_day_job, name_day, "
-            "about_info, status, verification_code, code_expires_at, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s) "
+            "about_info, notifications_enabled, status, verification_code, code_expires_at, created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s) "
             "RETURNING id",
-            (email, name, date_of_birth, first_day_job, name_day, about_info,
+            (email, name, date_of_birth, first_day_job, name_day, about_info, notif_val,
              status, now, now),
         )
         person_id = c.fetchone()["id"]
