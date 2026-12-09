@@ -530,6 +530,15 @@ def auth_callback():
         # For any non-owner user, explicitly strip admin privileges
         session.pop("admin_auth", None)
 
+        # Block student accounts (e.g. Entra groups 1ITA, 2ITA, 3ITA, 2ITC, 1ITC, Studenti, Žáci)
+        if user_info.get("is_student"):
+            session.pop("entra_user", None)
+            session.pop("user_email", None)
+            session.pop("user_name", None)
+            session.pop("requires_completion", None)
+            flash("Registrace a přihlášení jsou určeny pouze pro zaměstnance školy. Žákovské účty nemají do aplikace přístup.", "error")
+            return redirect(url_for("add_person"))
+
         # Regular school employee logged in via Entra:
         existing_person = get_person_by_email(email)
         effective_name = (existing_person.get("name") if existing_person and existing_person.get("name") else None) or name
